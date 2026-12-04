@@ -1,0 +1,55 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+ function signedIn(){return request.auth != null;}
+ function verified(){return signedIn() && request.auth.token.email_verified == true;}
+ function profile(){return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;}
+ function approved(){return verified() && profile().status == 'approved';}
+ function admin(){return approved() && profile().role == 'admin';}
+ function moderator(){return approved() && profile().role in ['admin','moderator'];}
+ function validText(t,n){return t is string && t.size()>0 && t.size()<=n;}
+ function original(kind,id){return get(/databases/$(database)/documents/$(kind)/$(id)).data;}
+ function canSee(kind,m){return approved() && (kind=='messages' || (kind=='directMessages' && request.auth.uid in m.visibleTo));}
+ function archived(kind,id){return existsAfter(/databases/$(database)/documents/messageArchive/$(kind+'_'+id)) && getAfter(/databases/$(database)/documents/messageArchive/$(kind+'_'+id)).data.original == resource.data;}
+ match /users/{uid}{
+ allow get: if signedIn() && (request.auth.uid==uid || admin());
+ allow list: if admin();
+ allow create: if verified() && request.auth.uid==uid && request.resource.data.keys().hasOnly(['nickname','tag','role','status']) && validText(request.resource.data.nickname,50) && request.resource.data.tag is string && request.resource.data.tag.matches('^#[0289PYLQGRJCUV]{3,15}$') && request.resource.data.role=='member' && request.resource.data.status=='pending';
+ allow update,delete: if admin();
+ }
+ match /memberDirectory/{uid}{
+ allow read: if approved();
+ allow create,update: if admin() && request.resource.data.keys().hasOnly(['nickname','tag','role']) && get(/databases/$(database)/documents/users/$(uid)).data.status=='approved' && request.resource.data.nickname==get(/databases/$(database)/documents/users/$(uid)).data.nickname && request.resource.data.tag==get(/databases/$(database)/documents/users/$(uid)).data.tag && request.resource.data.role==get(/databases/$(database)/documents/users/$(uid)).data.role;
+ allow delete: if admin();
+ }
+ match /messages/{id}{
+ allow read: if approved();
+ allow create: if approved() && request.resource.data.keys().hasOnly(['uid','text','createdAt']) && request.resource.data.uid==request.auth.uid && validText(request.resource.data.text,500) && request.resource.data.createdAt==request.time;
+ allow delete: if approved() && (resource.data.uid==request.auth.uid || moderator()) && archived('messages',id);
+ }
+ match /directMessages/{id}{
+ allow read: if admin() || (approved() && request.auth.uid in resource.data.visibleTo);
+ allow create: if approved() && request.resource.data.keys().hasOnly(['sender','recipient','pair','text','visibleTo','createdAt']) && request.resource.data.sender==request.auth.uid && request.resource.data.recipient is string && request.resource.data.recipient!=request.auth.uid && get(/databases/$(database)/documents/users/$(request.resource.data.recipient)).data.status=='approved' && request.resource.data.visibleTo==[request.auth.uid,request.resource.data.recipient] && request.resource.data.pair in [request.auth.uid+'_'+request.resource.data.recipient,request.resource.data.recipient+'_'+request.auth.uid] && validText(request.resource.data.text,500) && request.resource.data.createdAt==request.time;
+ allow delete: if approved() && (resource.data.sender==request.auth.uid || admin()) && archived('directMessages',id);
+ }
+ match /messageArchive/{id}{
+ allow read: if admin();
+ allow create: if approved() && request.resource.data.keys().hasOnly(['source','messageId','original','deletedBy','deletedAt']) && request.resource.data.source in ['messages','directMessages'] && id==request.resource.data.source+'_'+request.resource.data.messageId && request.resource.data.deletedBy==request.auth.uid && request.resource.data.deletedAt==request.time && request.resource.data.original==original(request.resource.data.source,request.resource.data.messageId) && !existsAfter(/databases/$(database)/documents/$(request.resource.data.source)/$(request.resource.data.messageId)) && (request.resource.data.source=='messages' ? (request.resource.data.original.uid==request.auth.uid || moderator()) : (request.resource.data.original.sender==request.auth.uid || admin()));
+ }
+ match /reports/{id}{
+ allow read: if admin() || (approved() && resource.data.reporter==request.auth.uid);
+ allow create: if approved() && request.resource.data.keys().hasOnly(['kind','messageId','reporter','reason','status','createdAt']) && request.resource.data.kind in ['messages','directMessages'] && request.resource.data.reporter==request.auth.uid && validText(request.resource.data.reason,500) && request.resource.data.status=='pending' && request.resource.data.createdAt==request.time && canSee(request.resource.data.kind,original(request.resource.data.kind,request.resource.data.messageId));
+ allow update: if admin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && request.resource.data.status=='reviewed';
+ }
+ match /announcements/{id}{allow read: if approved(); allow write: if admin();}
+ match /events/{id}{allow read: if approved(); allow write: if admin();}
+ match /giveaways/{id}{allow read: if approved(); allow write: if admin();}
+ match /{kind}/{id}/participants/{uid}{
+ allow get: if kind in ['events','giveaways'] && approved() && (request.auth.uid==uid || admin());
+ allow list: if kind in ['events','giveaways'] && admin();
+ allow create: if kind in ['events','giveaways'] && approved() && request.auth.uid==uid && exists(/databases/$(database)/documents/$(kind)/$(id)) && request.resource.data.keys().hasOnly(['nickname','tag','status','createdAt']) && request.resource.data.nickname==profile().nickname && request.resource.data.tag==profile().tag && request.resource.data.createdAt==request.time && request.resource.data.status==(kind=='events'?'pending':'approved');
+ allow update: if kind=='events' && admin() && resource.data.status=='pending' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && request.resource.data.status in ['approved','rejected'];
+ allow delete: if kind in ['events','giveaways'] && approved() && request.auth.uid==uid;
+ }
+ }
+}
