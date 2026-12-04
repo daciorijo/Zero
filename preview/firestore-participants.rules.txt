@@ -1,0 +1,26 @@
+// Adicionar DENTRO de match /databases/{database}/documents das regras atuais.
+// Não substituir as regras existentes.
+match /{kind}/{publicationId}/participants/{uid} {
+  function member() {
+    return request.auth != null && request.auth.token.email_verified == true &&
+      get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'approved';
+  }
+  function manager() {
+    return member() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+  }
+  function validKind() { return kind in ['events','giveaways']; }
+  allow get: if validKind() && member() && (request.auth.uid == uid || manager());
+  allow list: if validKind() && manager();
+  allow create: if validKind() && member() && request.auth.uid == uid &&
+    exists(/databases/$(database)/documents/$(kind)/$(publicationId)) &&
+    request.resource.data.keys().hasOnly(['nickname','tag','status','createdAt']) &&
+    request.resource.data.nickname == get(/databases/$(database)/documents/users/$(uid)).data.nickname &&
+    request.resource.data.tag == get(/databases/$(database)/documents/users/$(uid)).data.tag &&
+    request.resource.data.createdAt == request.time &&
+    request.resource.data.status == (kind == 'events' ? 'pending' : 'approved');
+  allow update: if kind == 'events' && manager() &&
+    resource.data.status == 'pending' &&
+    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+    request.resource.data.status in ['approved','rejected'];
+  allow delete: if validKind() && member() && request.auth.uid == uid;
+}
